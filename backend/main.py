@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 #import literal to limit the allowed fuel types
 from typing import Literal
 
-#import adapter to connect FastAPI to Tuning.py
+#import adapter to connect FastAPI to engine_simulator.py
 from backend.simulation_adapter import configure_simulation
 
 #allows FastAPI to return the graph as an image
@@ -18,7 +18,6 @@ from fastapi.responses import Response
 
 #imports function tha runs simulation engine
 from backend.simulation_adapter import run_simulation
-
 
 
 #Creates the backend server
@@ -46,9 +45,10 @@ class EngineSettings(BaseModel):
     elevation: float = Field(ge=-400, le=8000)
     idleRPM: int = Field(ge=500, le=1000)
     redLineRPM: int = Field(ge=5000, le=10000)
-    horsepower: float = Field(ge=1)
+    horsepower: float = Field(ge=1, le=1000)
     boostPSI: float = Field(le=45)
     fuelType: Literal["91","93","E85"]
+    boostMap: str = "default"
 
 #checks if the backend is running
 @app.get("/")
@@ -59,7 +59,7 @@ def home():
 @app.post("/simulate")
 def simulate(settings: EngineSettings):
 
-    #passes the engine settings to Tuning.py through adapter
+    #passes the engine settings to engine_simulator.py through adapter
     configure_simulation(settings)
     
     #sends settings back to host
@@ -68,15 +68,15 @@ def simulate(settings: EngineSettings):
         "settings": settings.model_dump()
         }
 
-#runs engine simulation and returns MAP graph
+#runs engine simulation and returns the MAP, RPM, HP/torque and throttle graphs
 @app.post("/simulate-graph")
 def simulate_graph(settings: EngineSettings):
 
     #stores the engine configuration returned by the adapter
     config = configure_simulation(settings)
 
-    #runs the simulation using the user's engine settings
-    image_data = run_simulation(config)
+    #runs the simulation using the user's engine settings and chosen boost map
+    image_data = run_simulation(config, settings.boostMap)
 
     #sends the image back to React
     return Response(content=image_data, media_type="image/png")

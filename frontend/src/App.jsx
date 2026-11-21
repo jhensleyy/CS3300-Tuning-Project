@@ -1,4 +1,4 @@
-import { useState } from "react"; //import useState from React so we can store and update user inputs 
+import { useState } from "react"; //import useState so we can store and update user inputs
 
 function App() {
   //checks whether user has accepted warning
@@ -21,6 +21,9 @@ function App() {
 
   //stores fuel type chosen by user
   const [fuelType, setFuelType] = useState("");
+
+  //stores boost map chosen by user
+  const [boostMap, setBoostMap] = useState("");
 
   //stores graph return by Python
   const [graphURL, setGraphURL] = useState(null);
@@ -65,7 +68,8 @@ function App() {
       redLineRPM: Number(redLineRPM),
       horsepower: Number(horsepower),
       boostPSI: Number(boostPSI),
-      fuelType: fuelType
+      fuelType: fuelType,
+      boostMap: boostMap
     };
 
     try {
@@ -186,11 +190,12 @@ function App() {
         </div>
 
         <div>
-          <label>Naturally Aspirated Horsepower [Must be greater than 1]: </label>
+          <label>Naturally Aspirated Horsepower [1 to 1000]: </label>
           {/* Stores and updates the Horsepower entered by the user */}
           <input 
             type="number"
             min="1"
+            max="1000"
             step="any"
             required
             value={horsepower} 
@@ -248,6 +253,24 @@ function App() {
           </select>
         </div>
 
+        <div>
+          <label>Boost Map:</label>
+          {/* Stores and updates the boostmap chosen by the user */}
+          <select 
+            required
+            value={boostMap} 
+            onChange={(event) => setBoostMap(event.target.value)} 
+          >
+            <option value ="">Select Boost Map</option>
+            <option value ="early_spool">Early Spool</option>
+            <option value ="late_spool">Late Spool</option>
+            <option value ="midrange_taper">Mid-Range Taper</option>
+            <option value ="stock">Stock</option>
+          </select>
+        </div>
+
+
+
         <button type="submit" disabled={isRunning}>
           {isRunning ? "Running Simulation..." : "Run Simulation"}
         </button>
@@ -263,10 +286,10 @@ function App() {
         <div>
           <h2>Engine Simulation Results</h2>
 
-          {/* Displays the MAP graph returned by Python */}
+          {/* Displays the MAP, RPM, HP/torque and throttle graphs returned by Python */}
           <img
             src={graphURL}
-            alt="Engine MAP Simulation Graph"
+            alt="Engine Simulation Graphs"
             style={{ width: "100%", maxWidth: "1000px" }}
           />
         </div>

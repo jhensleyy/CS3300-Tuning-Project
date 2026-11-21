@@ -1,10 +1,22 @@
-#imports the existing engine simulation 
-from Tuning import EngineConfig, EngineSimulator, plot_result
+#lets Python build file paths
+from pathlib import Path
+
+#lets us add a folder to the list Python searches for imports
+import sys
+
+#finds the folder that holds Jacob's engine_simulator.py
+SIMULATOR_DIR = Path(__file__).resolve().parent.parent / "Tune-Semester-Project-main"
+
+#adds that folder so Python can find engine_simulator.py
+sys.path.append(str(SIMULATOR_DIR))
+
+#imports the new engine simulation and the function that loads a boost map
+from engine_simulator import EngineConfig, EngineSimulator, plot_result, get_boost_map
 
 #allows us to store graph in memory
 from io import BytesIO
 
-#passes the user's engine settings to Tuning.py
+#passes the user's engine settings to engine_simulator.py
 def configure_simulation(settings):
 
     #stores the user's inputs in the new EngineConfig class
@@ -20,10 +32,18 @@ def configure_simulation(settings):
     return config
 
 
-#runs existing simulation
-def run_simulation(config):
-    #creates the simulator using the user's engine settings
-    simulator = EngineSimulator(config)
+#runs the simulation using the user's settings and chosen boost map
+def run_simulation(config, boost_map_name):
+
+    #uses the simulator's built-in boost curve unless the user picked a map
+    boost_map = None
+
+    #loads the boost map file if the user picked one
+    if boost_map_name != "default":
+        boost_map = get_boost_map(boost_map_name)
+
+    #creates the simulator using the user's engine settings and boost map
+    simulator = EngineSimulator(config, boost_map=boost_map)
 
     #runs 45 seconds of simulated engine data
     result = simulator.run(duration_s=45)
@@ -31,7 +51,7 @@ def run_simulation(config):
     #stores the graph in memory
     image_buffer = BytesIO()
 
-    #creates the MAP graph using the simulation results
+    #creates the MAP, RPM, HP/torque and throttle graphs using the simulation results
     plot_result(result, config, image_buffer)
 
     #moves back to the beginning of the image data
@@ -39,4 +59,3 @@ def run_simulation(config):
 
     #returns the graph to FastAPI
     return image_buffer.getvalue()
-
