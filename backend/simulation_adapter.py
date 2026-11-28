@@ -10,8 +10,8 @@ SIMULATOR_DIR = Path(__file__).resolve().parent.parent / "Tune-Semester-Project-
 #adds that folder so Python can find engine_simulator.py
 sys.path.append(str(SIMULATOR_DIR))
 
-#imports the new engine simulation and the function that loads a boost map
-from engine_simulator import EngineConfig, EngineSimulator, plot_result, get_boost_map
+#imports the new engine simulation and the functions that load boost and fuel maps
+from engine_simulator import EngineConfig, EngineSimulator, plot_result, get_boost_map, get_fuel_map
 
 #allows us to store graph in memory
 from io import BytesIO
@@ -33,7 +33,7 @@ def configure_simulation(settings):
 
 
 #runs the simulation using the user's settings and chosen boost map
-def run_simulation(config, boost_map_name):
+def run_simulation(config, boost_map_name, fuel_type):
 
     #uses the simulator's built-in boost curve unless the user picked a map
     boost_map = None
@@ -42,8 +42,11 @@ def run_simulation(config, boost_map_name):
     if boost_map_name != "default":
         boost_map = get_boost_map(boost_map_name)
 
-    #creates the simulator using the user's engine settings and boost map
-    simulator = EngineSimulator(config, boost_map=boost_map)
+    #loads the fuel map for the fuel type the user picked (91, 93 or E85)
+    fuel_map = get_fuel_map(fuel_type)
+
+    #creates the simulator using the user's engine settings, boost map and fuel map
+    simulator = EngineSimulator(config, boost_map=boost_map, fuel_map=fuel_map)
 
     #runs 45 seconds of simulated engine data
     result = simulator.run(duration_s=45)

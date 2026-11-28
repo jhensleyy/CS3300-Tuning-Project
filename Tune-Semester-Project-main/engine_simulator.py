@@ -76,6 +76,10 @@ HP_TORQUE_CONSTANT = 5252
 # Folder holding the boost map JSON files
 BOOST_MAP_DIR = Path(__file__).resolve().parent / "maps" / "boost"
 
+# --- Fuel maps ---
+FUEL_MAP_DIR = Path(__file__).resolve().parent / "maps" / "fuel"
+FUEL_MULTIPLIER_MIN, FUEL_MULTIPLIER_MAX = 0.5, 1.5
+
 # --- Input limits (shared by the CLI and EngineConfig validation) ---
 ELEVATION_MIN_M, ELEVATION_MAX_M = -400, 8000
 BOOST_MAX_PSI = 45
@@ -239,6 +243,96 @@ def get_boost_map(name: str, directory: str | Path = BOOST_MAP_DIR) -> BoostMap:
     return load_boost_map(Path(directory) / f"{name}.json")
 
 
+# --- Fuel maps ---
+# Higher-octane fuel resists knock, so the ECU keeps more ignition timing under
+# boost. Each fuel map gives a horsepower multiplier by boost level:
+#   boost_fraction  0.0 = no boost, 1.0 = max_boost_psi
+#   multiplier      1.0 = no change
+
+@dataclass(frozen=True)
+class FuelMap:
+    """A validated fuel map: (boost_fraction, hp_multiplier) points."""
+
+    name: str
+    points: tuple[tuple[float, float], ...]
+    octane: float | None = None
+    description: str = ""
+
+    def __post_init__(self):
+        if len(self.points) < 2:
+            raise ValueError(f"fuel map '{self.name}' needs at least 2 points")
+        prev_boost = None
+        for boost_frac, multiplier in self.points:
+            if not 0.0 <= boost_frac <= 1.0:
+                raise ValueError(
+                    f"fuel map '{self.name}': boost fraction {boost_frac} is outside 0-1")
+            if not FUEL_MULTIPLIER_MIN <= multiplier <= FUEL_MULTIPLIER_MAX:
+                raise ValueError(
+                    f"fuel map '{self.name}': multiplier {multiplier} is outside "
+                    f"{FUEL_MULTIPLIER_MIN}-{FUEL_MULTIPLIER_MAX}")
+            if prev_boost is not None and boost_frac <= prev_boost:
+                raise ValueError(
+                    f"fuel map '{self.name}': boost fractions must be strictly increasing")
+            prev_boost = boost_frac
+
+    def hp_multiplier(self, boost_fraction: float) -> float:
+        """Horsepower multiplier at a given share of the configured boost (0-1)."""
+        first_x, first_y = self.points[0]
+        last_x, last_y = self.points[-1]
+        if boost_fraction <= first_x:
+            return first_y
+        if boost_fraction >= last_x:
+            return last_y
+        x_axis = [p[0] for p in self.points]
+        i = bisect_right(x_axis, boost_fraction)
+        (x0, y0), (x1, y1) = self.points[i - 1], self.points[i]
+        return y0 + (boost_fraction - x0) / (x1 - x0) * (y1 - y0)
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "octane": self.octane,
+                "description": self.description,
+                "points": [list(p) for p in self.points]}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> FuelMap:
+        if not isinstance(data, dict):
+            raise ValueError("fuel map must be a JSON object")
+        try:
+            points = tuple((float(b), float(m)) for b, m in data["points"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                "fuel map needs a 'points' list of [boost_fraction, multiplier] pairs"
+            ) from exc
+        octane = data.get("octane")
+        return cls(name=str(data.get("name", "unnamed")), points=points,
+                   octane=float(octane) if octane is not None else None,
+                   description=str(data.get("description", "")))
+
+
+def load_fuel_map(path: str | Path) -> FuelMap:
+    """Load and validate one fuel map JSON file."""
+    path = Path(path)
+    with path.open(encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, dict):
+        data.setdefault("name", path.stem)
+    return FuelMap.from_dict(data)
+
+
+def list_fuel_maps(directory: str | Path = FUEL_MAP_DIR) -> list[str]:
+    """Names of the fuel maps in a folder (file names without .json)."""
+    return sorted(p.stem for p in Path(directory).glob("*.json"))
+
+
+def get_fuel_map(name: str, directory: str | Path = FUEL_MAP_DIR) -> FuelMap:
+    """Load a bundled fuel map by name, e.g. get_fuel_map("E85")."""
+    available = list_fuel_maps(directory)
+    if name not in available:
+        raise ValueError(
+            f"unknown fuel map '{name}'. Available: {', '.join(available) or 'none'}")
+    return load_fuel_map(Path(directory) / f"{name}.json")
+
+
 @dataclass(frozen=True)
 class EngineConfig:
     """User inputs, validated, plus values derived from them."""
@@ -320,6 +414,7 @@ class SimulationResult:
     torque_lbft: list[float] = field(default_factory=list)
 
     boost_map: str = "default"  # name of the boost map used
+    fuel_map: str = "none"      #name of the fuel map used
 
     peak_hp: float = 0.0
     rpm_at_peak_hp: int = 0
@@ -340,6 +435,7 @@ class SimulationResult:
             "hp": self.hp,
             "torque_lbft": self.torque_lbft,
             "boost_map": self.boost_map,
+            "fuel_map": self.fuel_map,
             "peaks": {
                 "peak_hp": self.peak_hp,
                 "rpm_at_peak_hp": self.rpm_at_peak_hp,
@@ -356,10 +452,13 @@ class EngineSimulator:
     """Runs the engine state machine for a given configuration."""
 
     def __init__(self, config: EngineConfig, seed: int | None = None,
-                 boost_map: BoostMap | None = None):
+                 boost_map: BoostMap | None = None,
+                 fuel_map: FuelMap | None = None):
         self.config = config
         # None keeps the original linear boost ramp
         self.boost_map = boost_map
+        #None means no fuel adjustment (multiplier of 1.0)
+        self.fuel_map = fuel_map
         # Own random generator: a fixed seed gives reproducible runs for tests
         self.rng = random.Random(seed)
         self._calibrate()
@@ -379,12 +478,25 @@ class EngineSimulator:
         self.hp_unit_factor = self.config.na_peak_hp / denominator if denominator > 0 else 0.0
 
     # --- Physics helpers (the extension points for torque, boost maps, fuel) ---
+    def boost_fraction_at(self, map_psi: float) -> float:
+        """Share (0-1) of the configured boost above atmospheric at a given MAP."""
+        cfg = self.config
+        boost_range = cfg.max_boost_psi - cfg.atmospheric_psi
+        if boost_range <= 0:
+            return 0.0
+        return max(0.0, min(1.0, (map_psi - cfg.atmospheric_psi) / boost_range))
+
+    def fuel_multiplier(self, map_psi: float) -> float:
+        """Horsepower multiplier from the fuel map (1.0 without one)."""
+        if self.fuel_map is None:
+            return 1.0
+        return self.fuel_map.hp_multiplier(self.boost_fraction_at(map_psi))
 
     def estimate_hp(self, rpm: float, map_psi: float) -> float:
-        """Estimated horsepower at a given RPM and MAP."""
+        """Estimated horsepower at a given RPM and MAP, adjusted for fuel."""
         if self.hp_unit_factor == 0 or rpm < 500 or map_psi < 2:
             return 0.0
-        hp = self.hp_unit_factor * rpm * map_psi
+        hp = self.hp_unit_factor * rpm * map_psi * self.fuel_multiplier(map_psi)
         return min(hp, self.config.na_peak_hp * HP_CAP_MULTIPLIER)
 
     def estimate_torque(self, rpm: float, map_psi: float) -> float:
@@ -468,7 +580,8 @@ class EngineSimulator:
         }
 
         result = SimulationResult(
-            boost_map=self.boost_map.name if self.boost_map else "default")
+            boost_map=self.boost_map.name if self.boost_map else "default",
+            fuel_map=self.fuel_map.name if self.fuel_map else "none")
         state = "idle"
         state_elapsed = 0.0
         prev_rpm = 0
@@ -578,6 +691,7 @@ def plot_result(result: SimulationResult, config: EngineConfig,
                   if result.peak_torque_lbft > 0 else "N/A")
     fig.suptitle(
         f"Simulated ECU Data (Peak Levels) - Boost Map: {result.boost_map}\n"
+        f"Fuel: {result.fuel_map}\n"
         f"Peak HP: {result.peak_hp:.0f}{at_peak} | "
         f"Peak Torque: {torque_str}\n"
         f"Peak RPM: {result.peak_rpm} | "

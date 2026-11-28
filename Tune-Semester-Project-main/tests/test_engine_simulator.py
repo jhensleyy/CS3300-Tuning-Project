@@ -5,6 +5,7 @@ Tests for engine_simulator.py
                   ramp, full runs, plotting, CLI input
     Boost maps:   each map loads and changes the boost curve
     Torque:       compare to hand calc (Torque = HP x 5252 / RPM)
+    Fuel maps:    each fuel loads, 91 < 93 < E85 under boost, hand-calc HP
 
 Run from the project folder:
     python -m pytest tests
@@ -29,6 +30,10 @@ from engine_simulator import (
     load_boost_map,
     plot_result,
     torque_from_hp,
+    FuelMap,
+    get_fuel_map,
+    list_fuel_maps,
+    load_fuel_map,
 )
 
 
@@ -302,6 +307,119 @@ def test_rejects_file_without_points(tmp_path):
     path.write_text(json.dumps({"name": "broken"}))
     with pytest.raises(ValueError):
         load_boost_map(path)
+
+
+# Fuel types the website offers (backend/main.py)
+WEBSITE_FUELS = ["91", "93", "E85"]
+
+# A MAP value at full configured boost and one below atmospheric (no boost)
+FULL_BOOST_PSI = CONFIG.max_boost_psi
+NO_BOOST_PSI = CONFIG.atmospheric_psi * 0.9
+
+
+def hp_with_fuel(fuel_name, rpm, map_psi):
+    """HP at a given RPM and MAP with a fuel map (None = no fuel map)."""
+    fuel_map = get_fuel_map(fuel_name) if fuel_name else None
+    return EngineSimulator(CONFIG, seed=0, fuel_map=fuel_map).estimate_hp(rpm, map_psi)
+
+
+# --- Bundled map files (maps/fuel/*.json) ---
+
+def test_every_website_fuel_has_a_map():
+    assert sorted(list_fuel_maps()) == sorted(WEBSITE_FUELS)
+
+
+@pytest.mark.parametrize("name", WEBSITE_FUELS)
+def test_each_fuel_map_loads(name):
+    fuel_map = get_fuel_map(name)
+    assert isinstance(fuel_map, FuelMap)
+    assert fuel_map.name == name
+    assert fuel_map.octane is not None
+    assert len(fuel_map.points) >= 2
+
+
+# --- Fuel changes horsepower ---
+
+def test_higher_octane_makes_more_power_under_boost():
+    hp = {name: hp_with_fuel(name, 6000, FULL_BOOST_PSI) for name in WEBSITE_FUELS}
+    assert hp["91"] < hp["93"] < hp["E85"]
+
+
+@pytest.mark.parametrize("name,multiplier", [
+    ("91", 0.90),    # 91 pulls the most timing at max boost
+    ("93", 0.96),
+    ("E85", 1.08),   # E85 gains power at max boost
+])
+def test_hp_at_full_boost_matches_hand_calc(name, multiplier):
+    # HP with fuel = HP without fuel x the fuel's multiplier at full boost
+    base = hp_with_fuel(None, 6000, FULL_BOOST_PSI)
+    assert hp_with_fuel(name, 6000, FULL_BOOST_PSI) == pytest.approx(base * multiplier)
+
+
+def test_91_and_93_match_no_fuel_without_boost():
+    base = hp_with_fuel(None, 5500, NO_BOOST_PSI)
+    assert hp_with_fuel("91", 5500, NO_BOOST_PSI) == pytest.approx(base)
+    assert hp_with_fuel("93", 5500, NO_BOOST_PSI) == pytest.approx(base)
+
+
+def test_boost_fraction_at_map():
+    sim = EngineSimulator(CONFIG)
+    assert sim.boost_fraction_at(CONFIG.atmospheric_psi) == pytest.approx(0.0)
+    assert sim.boost_fraction_at(CONFIG.max_boost_psi) == pytest.approx(1.0)
+    middle = (CONFIG.atmospheric_psi + CONFIG.max_boost_psi) / 2
+    assert sim.boost_fraction_at(middle) == pytest.approx(0.5)
+    assert sim.boost_fraction_at(NO_BOOST_PSI) == 0.0
+
+
+def test_fuel_multiplier_interpolates():
+    # E85 is 1.05 at half boost; no fuel map is always 1.0
+    sim = EngineSimulator(CONFIG, fuel_map=get_fuel_map("E85"))
+    middle = (CONFIG.atmospheric_psi + CONFIG.max_boost_psi) / 2
+    assert sim.fuel_multiplier(middle) == pytest.approx(1.05)
+    assert EngineSimulator(CONFIG).fuel_multiplier(middle) == 1.0
+
+
+@pytest.mark.parametrize("name", WEBSITE_FUELS)
+def test_each_fuel_changes_simulation_output(name):
+    # Same seed -> same RPM and MAP, so only HP and torque should differ
+    duration = 300
+    default = EngineSimulator(CONFIG, seed=7).run(duration_s=duration)
+    result = EngineSimulator(CONFIG, seed=7,
+                             fuel_map=get_fuel_map(name)).run(duration_s=duration)
+    assert result.map_psi == default.map_psi
+    assert result.fuel_map == name
+    assert result.to_dict()["fuel_map"] == name
+    assert result.hp != default.hp
+
+
+# --- Validation and loading ---
+
+@pytest.mark.parametrize("points", [
+    ((0.0, 1.0),),                # fewer than 2 points
+    ((0.5, 1.0), (0.2, 1.0)),     # boost not increasing
+    ((0.0, 1.0), (1.2, 1.0)),     # boost fraction above 1
+    ((0.0, 1.0), (1.0, 2.0)),     # multiplier too high
+    ((0.0, 0.2), (1.0, 1.0)),     # multiplier too low
+])
+def test_rejects_bad_fuel_maps(points):
+    with pytest.raises(ValueError):
+        FuelMap("bad", points)
+
+
+def test_rejects_unknown_fuel():
+    with pytest.raises(ValueError):
+        get_fuel_map("diesel")
+    with pytest.raises(ValueError):
+        get_fuel_map("../boost/stock")
+
+
+def test_load_custom_fuel_file(tmp_path):
+    path = tmp_path / "race.json"
+    path.write_text(json.dumps({"octane": 110, "points": [[0.0, 1.0], [1.0, 1.1]]}))
+    fuel_map = load_fuel_map(path)
+    assert fuel_map.name == "race"  # defaults to file name
+    assert fuel_map.octane == 110
+    assert FuelMap.from_dict(fuel_map.to_dict()) == fuel_map
 
 
 # =========================================================================

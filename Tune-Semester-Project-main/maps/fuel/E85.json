@@ -1,0 +1,6 @@
+{
+  "name": "E85",
+  "octane": 105,
+  "description": "E85 ethanol blend: high knock resistance and charge cooling allow more timing as boost rises",
+  "points": [[0.0, 1.02], [0.5, 1.05], [1.0, 1.08]]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "91",
+  "octane": 91,
+  "description": "91 octane premium: ignition timing is pulled under high boost to prevent knock",
+  "points": [[0.0, 1.0], [0.4, 0.98], [0.7, 0.94], [1.0, 0.9]]
+}

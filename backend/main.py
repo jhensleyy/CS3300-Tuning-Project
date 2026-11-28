@@ -74,9 +74,9 @@ def simulate_graph(settings: EngineSettings):
 
     #stores the engine configuration returned by the adapter
     config = configure_simulation(settings)
-
-    #runs the simulation using the user's engine settings and chosen boost map
-    image_data = run_simulation(config, settings.boostMap)
+    
+    #runs the simulation using the user's engine settings, chosen boost map and fuel type
+    image_data = run_simulation(config, settings.boostMap, settings.fuelType)
 
     #sends the image back to React
     return Response(content=image_data, media_type="image/png")
