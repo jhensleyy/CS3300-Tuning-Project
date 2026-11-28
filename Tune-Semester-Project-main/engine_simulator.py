@@ -1,3 +1,4 @@
+# Modified in 2026 by Jacob Hensley & Jared Castillo
 """
 Engine performance simulator.
 
